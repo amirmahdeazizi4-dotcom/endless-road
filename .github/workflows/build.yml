@@ -1,0 +1,83 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Prepare game files
+        run: |
+          mkdir www
+          cp "$(ls *.html | head -n1)" www/index.html
+          curl -fL -o www/three.min.js https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js
+          curl -fL -o www/GLTFLoader.js https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js
+          sed -i 's#https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js#three.min.js#; s#https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js#GLTFLoader.js#' www/index.html
+
+      - name: Create Android project
+        run: |
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/android@7
+          npm install -D @capacitor/cli@7
+          npx cap init "جادهٔ بی‌پایان" ir.endlessroad.game --web-dir=www
+          npx cap add android
+
+      - name: Landscape and fullscreen
+        run: |
+          sed -i 's#<activity#<activity android:screenOrientation="sensorLandscape"#' android/app/src/main/AndroidManifest.xml
+          cat > android/app/src/main/java/ir/endlessroad/game/MainActivity.java <<'JAVA'
+          package ir.endlessroad.game;
+
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (!hasFocus) return;
+                  WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                  c.hide(WindowInsetsCompat.Type.systemBars());
+              }
+          }
+          JAVA
+
+      - name: App icon
+        run: |
+          command -v convert || (sudo apt-get update && sudo apt-get install -y imagemagick)
+          ICON="$(ls *.png | head -n1)"
+          RES=android/app/src/main/res
+          for d in mdpi:48:108 hdpi:72:162 xhdpi:96:216 xxhdpi:144:324 xxxhdpi:192:432; do
+            IFS=: read name size full <<< "$d"
+            convert "$ICON" -resize ${size}x${size} $RES/mipmap-$name/ic_launcher.png
+            cp $RES/mipmap-$name/ic_launcher.png $RES/mipmap-$name/ic_launcher_round.png
+            inner=$((full * 64 / 100))
+            convert "$ICON" -resize ${inner}x${inner} -background black -gravity center -extent ${full}x${full} $RES/mipmap-$name/ic_launcher_foreground.png
+          done
+          sed -i 's/#FFFFFF/#000000/i' $RES/values/ic_launcher_background.xml
+
+      - name: Build
+        run: |
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: endless-road-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
